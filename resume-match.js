@@ -9,6 +9,7 @@
       <label>Degree <input name="degree" required></label>
       <label>Expected graduation <input name="graduation" type="month" required></label>
       <label>Skills (comma separated) <input name="skills" required></label>
+      <label>Additional skills demonstrated in projects (comma separated) <input name="projectSkills"></label>
       <label>Experience <select name="experience"><option value="projects">Coursework or projects</option><option value="prior internship">Prior internship</option></select></label>
       <button>Save profile and rank postings</button>
     </form>
@@ -16,9 +17,10 @@
   const form = root.querySelector("form");
   const feedback = root.querySelector("p");
   const list = root.querySelector("ul");
-  const fields = ["degree", "graduation", "skills", "experience"];
+  const fields = ["degree", "graduation", "skills", "projectSkills", "experience"];
   let profile = seed;
   try { profile = JSON.parse(localStorage.getItem(key)) || seed; } catch {}
+  window.getConfirmedResumeProfile = () => ({ ...profile });
   for (const name of fields) form.elements[name].value = profile[name] || (name === "experience" ? "projects" : "");
   const jobs = [
     { company: "Rivian", role: "Software Engineering Intern", from: "2027-09", through: "2029-06", skills: ["Python", "JavaScript", "software development"], url: "https://careers.rivian.com/careers-home/jobs/34303?lang=en-US" },
@@ -33,7 +35,8 @@
       feedback.textContent = "Save your degree, graduation date, and skills to see matches.";
       return;
     }
-    const skills = new Set(profile.skills.toLowerCase().split(",").map(skill => skill.trim()));
+    const skills = new Set([profile.skills, profile.projectSkills || ""].join(",")
+      .toLowerCase().split(",").map(skill => skill.trim()));
     const results = jobs.filter(job => profile.graduation >= job.from && profile.graduation <= job.through && (!job.prior || profile.experience === "prior internship")).map(job => {
       const matched = job.skills.filter(skill => skills.has(skill.toLowerCase()));
       return { job, matched, score: Math.round(100 * matched.length / job.skills.length) };
@@ -55,6 +58,7 @@
     try { localStorage.setItem(key, JSON.stringify(profile)); }
     catch { status.textContent = "Browser storage is unavailable for profile changes."; }
     rank();
+    window.dispatchEvent(new Event("resume-profile-changed"));
   };
   rank();
   if (seed.pdf) {
