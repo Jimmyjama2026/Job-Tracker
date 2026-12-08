@@ -28,7 +28,7 @@ html body{background:#edf3f8;color:#152b40;padding:clamp(14px,4vw,44px)}
 </style>
 <style>body{max-width:1050px;margin:auto;padding:32px;background:#111b27;color:#f2f7fc;font:16px system-ui}h1{font-size:clamp(36px,7vw,70px);margin:0}p{color:#afc2d8}nav{display:flex;gap:8px;flex-wrap:wrap}button,input,details,li{background:#203247;border:1px solid #546980;color:inherit;border-radius:8px;padding:10px;font:inherit}button,summary{cursor:pointer}button[aria-pressed=true]{background:#9ce9c7;color:#123326}a{color:#9ce9c7}details,li{margin:8px 0}form{display:flex;flex-wrap:wrap;gap:10px}label{display:grid;gap:4px}input{max-width:95%}</style>
 <main><h1>Internship pipeline</h1><p>Local application tracker</p><h2>Application flow</h2><p>Applied → Response → Assessment → Interview → Offer</p><nav id="flow" aria-label="Application stages"></nav><p><label>Search applications<input id="search" type="search"></label></p><div id="results"></div>
-<h2>Summer 2027 shortlist</h2><p>Save postings you want to apply to. Your browser keeps this list.</p><form id="form"><label>Company<input name="company" required></label><label>Role<input name="role" required></label><label>Posting URL<input name="url" type="url" required></label><button>Save internship</button></form><p id="status" role="status"></p><ul id="saved"></ul></main>
+<h2>Summer 2027 shortlist</h2><p>Saved postings and manual applications stay in this browser.</p><form id="form"><label>Company<input name="company" required></label><label>Role<input name="role" required></label><label>Posting URL<input name="url" type="url" required></label><button>Save internship</button></form><p id="status" role="status"></p><ul id="saved"></ul></main>
 <script>
 const records=[];
 const get=id=>document.getElementById(id);
@@ -43,13 +43,17 @@ const plot = make("div", "");
 plot.className = "chart-body";
 const canvas = make("canvas", "");
 canvas.setAttribute("aria-hidden", "true");
-const source = make("span", "Applications · " + records.length);
+const source = make("span", "");
 source.className = "source";
 plot.append(canvas, source);
 chart.append(plot);
 flow.before(chart);
-const unit = Math.min(4, 300 / Math.max(1, records.length));
+let unit = 4;
+let applicationCount = 0;
 function updateChart(visible) {
+applicationCount = visible.length;
+unit = Math.min(4, 300 / Math.max(1, applicationCount));
+source.textContent = "Applications · " + applicationCount;
 plot.querySelectorAll(".node").forEach(button => button.remove());
 chartStages = stages.slice(1).map((name, index) => ({
   name,
@@ -86,9 +90,9 @@ function drawFlow() {
   const left = 145;
   const right = width - 190;
   const middle = (left + right) / 2;
-  let start = (height - records.length * unit) / 2;
+  let start = (height - applicationCount * unit) / 2;
   ctx.fillStyle = "#117e8b";
-  ctx.fillRect(left - 8, start, 8, records.length * unit);
+  ctx.fillRect(left - 8, start, 8, applicationCount * unit);
   chartStages.forEach(item => {
     const size = item.count * unit;
     const end = item.center - size / 2;
@@ -126,7 +130,9 @@ sync.onclick = async () => {
     syncStatus.textContent = "In Codex, send: “" + prompt + "” Then reload this page after sync.";
   }
 };
-document.querySelector("h1").after(sync, syncStatus);
+if (document.documentElement.dataset.edition !== "public") {
+  document.querySelector("h1").after(sync, syncStatus);
+}
 function applyReviews(record) {
   const events = record.events.map(event => ({
     ...event, reviewable: event.stage === "Needs review",
@@ -140,15 +146,20 @@ function applyReviews(record) {
 }
 function render(){
   const query=get("search").value.trim().toLowerCase();
-  const visible = records.map(applyReviews);
+  const visible = pipelineRecords().map(applyReviews);
   updateChart(visible);
   const rows=visible.filter(r=>matches(r,stage)&&(r.company+" "+r.role).toLowerCase().includes(query));
   get("results").replaceChildren(...rows.map(r=>{
     const card=make("details","");
     card.append(make("summary",r.company+" · "+r.role+" · "+r.stage));
+    if (r.postingUrl) {
+      const posting = make("p", "");
+      posting.append(link("Open posting", r.postingUrl));
+      card.append(posting);
+    }
     for(const e of r.events){
       const row=make("p",e.date+" · "+e.stage+" · ");
-      row.append(link("Open Gmail",e.url));
+      row.append(e.url ? link("Open Gmail",e.url) : "Marked applied manually");
       if (e.reviewable) {
         const reason = make("span", " Review reason: The Gmail preview did not clearly establish the outcome. Open the original email to confirm the stage.");
         const select = make("select", "");
@@ -166,6 +177,7 @@ function render(){
           catch { select.value = e.stage; feedback.textContent = " Browser storage is unavailable."; return; }
           Object.assign(reviews, next);
           render();
+          showShortlist();
           syncStatus.textContent = "Review saved.";
         };
         row.append(reason, " ", select, feedback);
@@ -189,41 +201,173 @@ for(const name of stages){
   get("flow").append(button);
 }
 get("search").oninput=render;
-render();
-const key="cs191-shortlist";
-let saved=[];
-function show(){
-  get("saved").replaceChildren(...saved.map((r,i)=>{
-    const row=make("li","");
-    const remove=make("button","Remove");
-    remove.onclick=()=>persist(saved.filter((_,index)=>index!==i));
-    row.append(link(r.company+" · "+r.role,r.url)," ",remove);
+const shortlistKey = "cs191-shortlist";
+const manualApplicationsKey = "cs191-manual-applications";
+let saved = [];
+let manualApplications = [];
+
+function postingUrl(value) {
+  try {
+    const url = new URL(value);
+    if (["https:", "http:"].includes(url.protocol)) {
+      url.hash = "";
+      return url.href;
+    }
+  } catch { /* The form can still report invalid input. */ }
+  return "";
+}
+
+function loadPostings(key) {
+  const entries = JSON.parse(localStorage.getItem(key) || "[]");
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap(entry => {
+    const url = postingUrl(entry?.url);
+    return url && typeof entry.company === "string" && typeof entry.role === "string"
+      ? [{ ...entry, url }] : [];
+  });
+}
+
+function sameRole(left, right) {
+  const normalize = value => value.trim().replace(/\s+/g, " ").toLowerCase();
+  return normalize(left.company) === normalize(right.company) &&
+    normalize(left.role) === normalize(right.role);
+}
+
+function gmailMatch(posting, candidates) {
+  const matches = records.filter(record => sameRole(record, posting));
+  const hasCompetingPosting = candidates.some(candidate =>
+    candidate.url !== posting.url && sameRole(candidate, posting));
+  if (matches.length !== 1 || hasCompetingPosting) return undefined;
+  const [match] = matches;
+  return match.stage === "Applied" || match.events.some(event => event.stage === "Applied")
+    ? match : undefined;
+}
+
+function pipelineRecords() {
+  const candidates = [...saved, ...manualApplications];
+  const postingsByRecord = new Map();
+  const manualRecords = [];
+  for (const posting of candidates) {
+    const match = gmailMatch(posting, candidates);
+    if (match) postingsByRecord.set(match, posting);
+  }
+  for (const posting of manualApplications) {
+    if (gmailMatch(posting, candidates)) continue;
+    manualRecords.push({
+      company: posting.company,
+      role: posting.role,
+      postingUrl: posting.url,
+      stage: "Applied",
+      events: [{ date: posting.appliedDate, stage: "Applied" }]
+    });
+  }
+  return [
+    ...records.map(record => {
+      const posting = postingsByRecord.get(record);
+      return posting ? { ...record, postingUrl: posting.url } : record;
+    }),
+    ...manualRecords
+  ];
+}
+
+function showShortlist() {
+  get("saved").replaceChildren(...saved.map(posting => {
+    const row = make("li", "");
+    const open = link(posting.company + " · " + posting.role, posting.url);
+    open.target = "_blank";
+    open.rel = "noopener";
+    row.append(open, " ");
+    const match = gmailMatch(posting, [...saved, ...manualApplications]);
+    if (match) {
+      row.append(make("span", "In pipeline · " + applyReviews(match).stage));
+    } else if (manualApplications.some(application => application.url === posting.url)) {
+      row.append(make("span", "Applied"));
+    } else {
+      const apply = make("button", "Mark applied");
+      apply.onclick = () => markApplied(posting);
+      row.append(apply);
+    }
+    const remove = make("button", "Remove");
+    remove.onclick = () => persistShortlist(saved.filter(entry => entry.url !== posting.url));
+    row.append(" ", remove);
     return row;
   }));
 }
-function persist(next){
-  try{localStorage.setItem(key,JSON.stringify(next));}
-  catch{get("status").textContent="This browser blocked shortlist storage.";return false;}
-  saved=next;
-  show();
-  get("status").textContent="Shortlist updated.";
+
+function persistShortlist(next) {
+  try { localStorage.setItem(shortlistKey, JSON.stringify(next)); }
+  catch { get("status").textContent = "This browser blocked shortlist storage."; return false; }
+  saved = next;
+  showShortlist();
+  render();
+  get("status").textContent = "Shortlist updated.";
   return true;
 }
-try{saved=JSON.parse(localStorage.getItem(key)||"[]");show();}
-catch{saved=[];get("status").textContent="Could not load the shortlist.";}
-get("form").onsubmit=event=>{
-  event.preventDefault();
-  const form=event.currentTarget;
-  const fields=new FormData(form);
-  const company=fields.get("company").trim();
-  const role=fields.get("role").trim();
-  const url=new URL(fields.get("url"));
-  if(!company||!role||!["https:","http:"].includes(url.protocol)){
-    get("status").textContent="Enter a company, role, and web posting URL.";
+
+function markApplied(posting) {
+  try {
+    const current = loadPostings(manualApplicationsKey);
+    if (current.some(application => application.url === posting.url)) {
+      manualApplications = current;
+      showShortlist();
+      render();
+      return;
+    }
+    const now = new Date();
+    const month = String(now.getMonth() + 1).padStart(2, "0");
+    const day = String(now.getDate()).padStart(2, "0");
+    const appliedDate = now.getFullYear() + "-" + month + "-" + day;
+    const next = [...current, { ...posting, appliedDate }];
+    localStorage.setItem(manualApplicationsKey, JSON.stringify(next));
+    manualApplications = next;
+  } catch {
+    get("status").textContent = "This browser blocked application storage.";
     return;
   }
-  if(saved.some(r=>r.url===url.href)){get("status").textContent="This posting is already saved.";return;}
-  if(persist([...saved,{company,role,url:url.href}]))form.reset();
+  showShortlist();
+  render();
+  get("status").textContent = "Application updated in the pipeline.";
+}
+
+function saveShortlistPosting(posting) {
+  const company = posting.company.trim();
+  const role = posting.role.trim();
+  const url = postingUrl(posting.url);
+  if (!company || !role || !url) {
+    get("status").textContent = "Enter a company, role, and web posting URL.";
+    return false;
+  }
+  if (saved.some(entry => entry.url === url)) {
+    get("status").textContent = "This posting is already saved.";
+    return false;
+  }
+  return persistShortlist([...saved, { company, role, url }]);
+}
+
+try { saved = loadPostings(shortlistKey); }
+catch { get("status").textContent = "Could not load the shortlist."; }
+try { manualApplications = loadPostings(manualApplicationsKey); }
+catch { get("status").textContent = "Could not load manual applications."; }
+showShortlist();
+render();
+window.addEventListener("storage", event => {
+  if (event.key !== shortlistKey && event.key !== manualApplicationsKey && event.key !== null) return;
+  try {
+    saved = loadPostings(shortlistKey);
+    manualApplications = loadPostings(manualApplicationsKey);
+  } catch {
+    get("status").textContent = "Could not load updated postings.";
+    return;
+  }
+  showShortlist();
+  render();
+});
+
+get("form").onsubmit = event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const fields = new FormData(form);
+  if (saveShortlistPosting(Object.fromEntries(fields))) form.reset();
 };
 </script>
 <style>
@@ -243,11 +387,11 @@ get("form").onsubmit=event=>{
   <input id="resume" type="file" accept=".pdf,application/pdf" aria-describedby="resume-status">
   <p id="resume-status" role="status">Choose a PDF to save it in this browser.</p>
   <div id="match-profile"></div>
-  <p>Optional public board search. These results are unscored and their graduation requirements are unchecked.</p>
+  <p>Search public Greenhouse boards and compare postings with your profile skills and experience.</p>
   <form id="discovery">
-    <label>Greenhouse board name <input name="board" required pattern="[A-Za-z0-9_\\-]+" value="vercel"></label>
+    <label>Greenhouse boards (comma separated) <input name="board" placeholder="vercel, scaleai"></label>
     <label>Role keyword <input name="keywords" placeholder="Software"></label>
-    <button>Search board</button>
+    <button>Search boards</button>
   </form>
   <p id="discovery-status" role="status"></p>
   <ul id="listings"></ul>

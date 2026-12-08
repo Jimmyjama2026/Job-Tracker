@@ -10,6 +10,29 @@ Match updates by Gmail thread or requisition ID first, then by an unambiguous co
 
 Track Applied, Response, Assessment, Interview, Offer, Rejected, and Withdrawn. Keep the Markdown tracker readable with a summary table and dated timelines. Store manual entries in the same tracker.
 
+### Applying a Gmail scan
+
+Search and read the full scan window through the existing Gmail connector, including all result pages. Use the most recent completed window to choose an overlapping start date for a repeat scan. Save the normalized batch under the ignored `private/` directory. Include only fields needed for the tracker.
+
+```json
+{
+  "scan": { "from": "2026-11-14", "through": "2026-11-20", "complete": true },
+  "messages": [
+    {
+      "id": "example-message",
+      "threadId": "example-thread",
+      "date": "2026-11-16",
+      "company": "Example Company",
+      "role": "Engineering Intern",
+      "stage": "Applied",
+      "url": "https://mail.google.com/mail/u/0/#all/example-thread"
+    }
+  ]
+}
+```
+
+Run `node sync-applications.mjs private/scan.json` and then `node refresh-dashboard.mjs`. Set `review: true` on uncertain messages. The merge adds them to **Gmail review queue** with their source links. Use an employer-scoped value for an optional `requisitionId`. To override a stage, include a `corrections` array with `company`, `role`, and `stage`. Set the correction's stage to `null` to return to the latest dated Gmail event. Updates on the same date retain the current stage until manually corrected or a later dated event arrives.
+
 ## Internship discovery
 
 Use my confirmed résumé skills and preferences for roles, locations, and work arrangements. Allow manual entry when a résumé has no usable text. Search an editable list of verified public Greenhouse boards and report the boards checked and any failures. Rank explicit Summer 2027 matches first, label plausible undated internships **Term unconfirmed**, and exclude explicitly different terms. Explain matches and include the original posting links.

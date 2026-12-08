@@ -21,7 +21,7 @@ for (const row of summary.matchAll(/^\| (.+?) \| (.+?) \| (.+?) \|\r?$/gm)) {
   if (!lines) continue;
   const events = [];
   for (const line of lines) {
-    const match = line.match(/^- (\d{4}-\d{2}-\d{2}) · ([^·]+?) · \[Gmail\]\((https:\/\/mail\.google\.com\/[^)]+)\) <!-- gmail-message: ([\w-]+) -->$/);
+    const match = line.match(/^- (\d{4}-\d{2}-\d{2}) · ([^·]+?) · \[Gmail\]\((https:\/\/mail\.google\.com\/[^)]+)\) <!-- gmail-message: ([\w.-]+) -->(?: <!-- (?:gmail-thread|requisition): [\w.-]+ -->)*$/);
     if (!match) continue;
     const [, date, eventStage, url, id] = match;
     if (seen.has(id)) continue;
@@ -34,7 +34,8 @@ for (const row of summary.matchAll(/^\| (.+?) \| (.+?) \| (.+?) \|\r?$/gm)) {
 const dataLine = /^const records=.*;\r?$/m;
 if (!records.length || !dataLine.test(html)) throw new Error("Tracker or dashboard format could not be read.");
 const json = JSON.stringify(records).replace(/</g, "\\u003c");
-const coverage = summary.match(/^Gmail sync (.+?)\. Search phrases/m)?.[1];
+const lastScan = [...summary.matchAll(/^<!-- gmail-scan: (\d{4}-\d{2}-\d{2} through \d{4}-\d{2}-\d{2}) -->\r?$/gm)].at(-1)?.[1];
+const coverage = lastScan ?? summary.match(/^Gmail sync (.+?)\. Search phrases/m)?.[1];
 const next = html.replace(dataLine, () => "const records=" + json + ";")
   .replace("Local application tracker", () => "Gmail snapshot" + (coverage ? " · " + coverage.replace(/[<>&]/g, "") : ""));
 if (next !== html) await writeFile(dashboard, next, "utf8");
